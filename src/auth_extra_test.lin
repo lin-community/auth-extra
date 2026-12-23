@@ -1,0 +1,384 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.encoding
+import std.rand
+import std.testing
+
+fun MustOkStr(t: ^testing.Test, res: String ! AuthExtraError) -> String {
+	match res {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected error: " + e.ToString())
+			""
+		}
+	}
+}
+
+fun MustOkBool(t: ^testing.Test, res: Bool ! AuthExtraError) -> Bool {
+	match res {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected error: " + e.ToString())
+			false
+		}
+	}
+}
+
+fun MustOkBytes(t: ^testing.Test, res: List[U8] ! AuthExtraError) -> List[U8] {
+	match res {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected error: " + e.ToString())
+			[]
+		}
+	}
+}
+
+fun ExpectErrKind[T](t: ^testing.Test, res: T ! AuthExtraError, expected: AuthExtraErrorKind) {
+	match res {
+		.Ok(_) => t.Fail("expected error kind " + expected.ToString() + ", got Ok")
+		.Err(e) => t.Equal(e.kind, expected)
+	}
+}
+
+// Placed first per C19 (--race allocation-heavy test isolation).
+@Test
+fun TestConcurrentBcryptAndTotpRace(t: ^testing.Test) {
+	let hash = MustOkStr(t, BcryptHashWithSalt("2b", "correcthorsebatterystaple", 4, [0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8, 0x10u8]))
+	let secret = "12345678901234567890"
+	let code = MustOkStr(t, TotpAt(secret.Bytes(), 1234567890, 30, 8, .Sha256))
+
+	let workers: I64 = 4
+	let tasks: List[Task[Bool]] = []
+	var w: I64 = 0
+	for w < workers {
+		let wid = w
+		let hCopy = hash
+		let sCopy = secret
+		let cCopy = code
+		let tk = spawn {
+			var allOk = true
+			var i: I64 = 0
+			for i < 40 {
+				let pw = if (i + wid) % 2 == 0 { "correcthorsebatterystaple" } else { "wrong-password" }
+				let want = (i + wid) % 2 == 0
+				match BcryptVerify(pw, hCopy) {
+					.Ok(got) => {
+						if got != want {
+							allOk = false
+						}
+					}
+					.Err(_) => {
+						allOk = false
+					}
+				}
+				let tv = VerifyTotpAt(sCopy.Bytes(), cCopy, 1234567890, 1, 30, 8, .Sha256)
+				if !tv {
+					allOk = false
+				}
+				i += 1
+			}
+			allOk
+		}
+		tasks.Push(tk)
+		w += 1
+	}
+
+	var passed: I64 = 0
+	for tk in tasks {
+		let ok = tk.Join()
+		t.Assert(ok)
+		if ok {
+			passed += 1
+		}
+	}
+	t.Equal(passed, workers)
+}
+
+@Test
+fun TestInternalSha1Vectors(t: ^testing.Test) {
+	let d0 = Sha1Digest("".Bytes())
+	let s0 = d0.AsSlice()
+	t.Equal(encoding.HexEncode(s0), "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+
+	let d1 = Sha1Digest("abc".Bytes())
+	let s1 = d1.AsSlice()
+	t.Equal(encoding.HexEncode(s1), "a9993e364706816aba3e25717850c26c9cd0d89d")
+
+	let d2 = Sha1Digest("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".Bytes())
+	let s2 = d2.AsSlice()
+	t.Equal(encoding.HexEncode(s2), "84983e441c3bd26ebaae4aa1f95129e5e54670f1")
+
+	// Long key (> 64 bytes) HMAC-SHA1 sanity (RFC 2202 test case 6).
+	let longKey = List[U8].WithCapacity(80)
+	var i: I64 = 0
+	for i < 80 {
+		longKey.Push(0xAAu8)
+		i += 1
+	}
+	let msg = "Test Using Larger Than Block-Size Key - Hash Key First"
+	let mac = HmacSha1Internal(longKey.AsSlice(), msg.Bytes())
+	let ms = mac.AsSlice()
+	t.Equal(encoding.HexEncode(ms), "aa4ae5e15272d00e95705637ce8a3b55ed402112")
+}
+
+@Test
+fun TestRfc4226HotpVectors(t: ^testing.Test) {
+	let secret = "12345678901234567890"
+	let expected: Slice[String] = ["755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583", "399871", "520489"]
+	var c: I64 = 0
+	for c < 10 {
+		let got = MustOkStr(t, Hotp(secret.Bytes(), c as U64, 6, .Sha1))
+		t.Equal(got, expected[c])
+		c += 1
+	}
+}
+
+@Test
+fun TestRfc6238TotpVectors(t: ^testing.Test) {
+	let k1 = "12345678901234567890"
+	let k256 = "12345678901234567890123456789012"
+	let k512 = "1234567890123456789012345678901234567890123456789012345678901234"
+	let times: Slice[I64] = [59, 1111111109, 1111111111, 1234567890, 2000000000, 20000000000]
+	let expSha1: Slice[String] = ["94287082", "07081804", "14050471", "89005924", "69279037", "65353130"]
+	let expSha256: Slice[String] = ["46119246", "68084774", "67062674", "91819424", "90698825", "77737706"]
+	let expSha512: Slice[String] = ["90693936", "25091201", "99943326", "93441116", "38618901", "47863826"]
+
+	var i: I64 = 0
+	for i < times.Len() {
+		let ts = times[i]
+		let g1 = MustOkStr(t, TotpAt(k1.Bytes(), ts, 30, 8, .Sha1))
+		t.Equal(g1, expSha1[i])
+		let g256 = MustOkStr(t, TotpAt(k256.Bytes(), ts, 30, 8, .Sha256))
+		t.Equal(g256, expSha256[i])
+		let g512 = MustOkStr(t, TotpAt(k512.Bytes(), ts, 30, 8, .Sha512))
+		t.Equal(g512, expSha512[i])
+		i += 1
+	}
+
+	// 7-digit support check (RFC 4226 counter 0 raw mod 10^7).
+	let d7 = MustOkStr(t, Hotp(k1.Bytes(), 0u64, 7, .Sha1))
+	t.Equal(d7.Len(), 7)
+	t.Assert(d7.EndsWith("755224"))
+}
+
+@Test
+fun TestBase32Rfc4648Vectors(t: ^testing.Test) {
+	let inputs: Slice[String] = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+	let padded: Slice[String] = ["", "MY======", "MZXQ====", "MZXW6===", "MZXW6YQ=", "MZXW6YTB", "MZXW6YTBOI======"]
+	let unpadded: Slice[String] = ["", "MY", "MZXQ", "MZXW6", "MZXW6YQ", "MZXW6YTB", "MZXW6YTBOI"]
+	var i: I64 = 0
+	for i < inputs.Len() {
+		t.Equal(Base32Encode(inputs[i].Bytes()), padded[i])
+		t.Equal(Base32EncodeUnpadded(inputs[i].Bytes()), unpadded[i])
+		let dec1 = MustOkBytes(t, Base32Decode(padded[i]))
+		t.Equal(String.FromBytes(dec1.AsSlice()), inputs[i])
+		let dec2 = MustOkBytes(t, Base32Decode(unpadded[i]))
+		t.Equal(String.FromBytes(dec2.AsSlice()), inputs[i])
+		i += 1
+	}
+	// Case-insensitive decode.
+	let lc = MustOkBytes(t, Base32Decode("mzxw6ytboi======"))
+	t.Equal(String.FromBytes(lc.AsSlice()), "foobar")
+}
+
+@Test
+fun TestOtpAuthUriRoundTripAndRecoveryCodes(t: ^testing.Test) {
+	let secret = "12345678901234567890"
+	let secretList = SliceToByteList(secret.Bytes())
+	let p = OtpAuthParams{
+		issuer: "Acme Corp"
+		account: "alice+test@example.com"
+		secret: secretList
+		alg: .Sha256
+		digits: 8
+		period: 60
+	}
+	let uri = MustOkStr(t, FormatOtpAuthUri(p))
+	t.Assert(uri.StartsWith("otpauth://totp/Acme%20Corp:alice%2Btest%40example.com?secret="))
+	let parsed = match ParseOtpAuthUri(uri) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("parse failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(parsed.issuer, "Acme Corp")
+	t.Equal(parsed.account, "alice+test@example.com")
+	t.Equal(String.FromBytes(parsed.secret.AsSlice()), secret)
+	t.Equal(parsed.alg, OtpAlg.Sha256)
+	t.Equal(parsed.digits, 8)
+	t.Equal(parsed.period, 60)
+
+	// Issuer-less URI round-trip with default SHA1/6/30.
+	let uri2 = "otpauth://totp/bob@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	let p2 = match ParseOtpAuthUri(uri2) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("parse2 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(p2.issuer, "")
+	t.Equal(p2.account, "bob@example.com")
+	t.Equal(p2.alg, OtpAlg.Sha1)
+	t.Equal(p2.digits, 6)
+	t.Equal(p2.period, 30)
+
+	// Deterministic recovery codes.
+	var rng = rand.Rng.FromSeed(42u64)
+	let codes = match GenerateRecoveryCodesWithRng(10, var rng) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("recovery failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(codes.Len(), 10)
+	for code in codes {
+		t.Equal(code.Len(), 11)
+		t.Equal(code.ByteAt(5), b'-')
+	}
+
+	// OS CSPRNG recovery codes.
+	let osCodes = match GenerateRecoveryCodes(4) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("os recovery failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(osCodes.Len(), 4)
+	t.Assert(osCodes[0] != osCodes[1])
+}
+
+@Test
+fun TestBcryptOpenBsdVectors(t: ^testing.Test) {
+	// Official OpenBSD / Openwall crypt_blowfish test vectors ($2a$).
+	t.Assert(MustOkBool(t, BcryptVerify("", "$2a$06$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s.")), "empty")
+	t.Assert(MustOkBool(t, BcryptVerify("a", "$2a$06$m0CrhHm10qJ3lXRY.5zDGO3rS2KdeeWLuGmsfGlMfOxih58VYVfxe")), "a")
+	t.Assert(MustOkBool(t, BcryptVerify("abc", "$2a$06$If6bvum7DFjUnE9p2uDeDu0YHzrHM6tf.iqN8.yx.jNN1ILEf7h0i")), "abc")
+	t.Assert(MustOkBool(t, BcryptVerify("abcdefghijklmnopqrstuvwxyz", "$2a$06$.rCVZVOThsIa97pEDOxvGuRRgzG64bvtJ0938xuqzv18d3ZpQhstC")), "alpha")
+	t.Assert(MustOkBool(t, BcryptVerify("~!@#$%^&*()      ~!@#$%^&*()PNBFRD", "$2a$06$fPIsBO8qRqkjj273rfaOI.HtSV9jLDpTbZn782DC6/t7qT67P6FfO")), "symbols")
+	t.Assert(MustOkBool(t, BcryptVerify("U*U", "$2a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW")), "U*U")
+	t.Assert(MustOkBool(t, BcryptVerify("U*U*", "$2a$05$CCCCCCCCCCCCCCCCCCCCC.VGOzA784oUp/Z0DY336zx7pLYAy0lwK")), "U*U*")
+	t.Assert(MustOkBool(t, BcryptVerify("U*U*U", "$2a$05$XXXXXXXXXXXXXXXXXXXXXOAcXxm9kjPGEMsLznoKqmqw7tc8WCx4a")), "U*U*U")
+
+	// Same vectors under $2b$ and $2y$ prefixes.
+	t.Assert(MustOkBool(t, BcryptVerify("abcdefghijklmnopqrstuvwxyz", "$2b$06$.rCVZVOThsIa97pEDOxvGuRRgzG64bvtJ0938xuqzv18d3ZpQhstC")), "2b")
+	t.Assert(MustOkBool(t, BcryptVerify("abc", "$2y$06$If6bvum7DFjUnE9p2uDeDu0YHzrHM6tf.iqN8.yx.jNN1ILEf7h0i")), "2y")
+
+	// Mismatched passwords return Ok(false).
+	t.Equal(MustOkBool(t, BcryptVerify("abd", "$2a$06$If6bvum7DFjUnE9p2uDeDu0YHzrHM6tf.iqN8.yx.jNN1ILEf7h0i")), false)
+	t.Equal(MustOkBool(t, BcryptVerify("", "$2a$06$m0CrhHm10qJ3lXRY.5zDGO3rS2KdeeWLuGmsfGlMfOxih58VYVfxe")), false)
+
+	// OS CSPRNG round-trip with $2b$.
+	let h = MustOkStr(t, BcryptHash("lin-auth-extra-pw", 4))
+	t.Assert(h.StartsWith("$2b$04$"), "prefix")
+	t.Equal(h.Len(), 60)
+	t.Assert(MustOkBool(t, BcryptVerify("lin-auth-extra-pw", h)), "rt-ok")
+	t.Equal(MustOkBool(t, BcryptVerify("lin-auth-extra-pX", h)), false)
+}
+
+@Test
+fun TestAdversarialMatrix(t: ^testing.Test) {
+	let secret = "12345678901234567890"
+
+	// BCrypt cost limits (dual-sided: 3/15/31 rejected, 4 accepted).
+	ExpectErrKind(t, BcryptHash("pw", 3), .InvalidCost)
+	ExpectErrKind(t, BcryptHash("pw", 15), .InvalidCost)
+	ExpectErrKind(t, BcryptHash("pw", 31), .InvalidCost)
+	ExpectErrKind(t, BcryptHash("pw", -1), .InvalidCost)
+	ExpectErrKind(t, BcryptVerify("pw", "$2a$03$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s."), .InvalidCost)
+	ExpectErrKind(t, BcryptVerify("pw", "$2a$31$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s."), .InvalidCost)
+
+	// Malformed BCrypt hashes.
+	ExpectErrKind(t, BcryptVerify("pw", "$1$06$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s."), .InvalidHash)
+	ExpectErrKind(t, BcryptVerify("pw", "$2x$06$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s."), .InvalidHash)
+	ExpectErrKind(t, BcryptVerify("pw", "$2b$06$short"), .InvalidHash)
+	ExpectErrKind(t, BcryptVerify("pw", "$2b$06$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s.x"), .InvalidHash)
+	ExpectErrKind(t, BcryptVerify("pw", "$2b$0a$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s."), .InvalidHash)
+	ExpectErrKind(t, BcryptVerify("pw", "$2b$06$DCq7YPn5Rq63x1Lad4cll*TV4S6ytwfsfvkgY8jIucDrjc8deX1s."), .InvalidHash)
+
+	// OTP digits / period / secret boundary clamping.
+	ExpectErrKind(t, Hotp(secret.Bytes(), 0u64, 5, .Sha1), .InvalidCode)
+	ExpectErrKind(t, Hotp(secret.Bytes(), 0u64, 9, .Sha1), .InvalidCode)
+	ExpectErrKind(t, Hotp(secret.Bytes(), 0u64, 0, .Sha1), .InvalidCode)
+	ExpectErrKind(t, Hotp("".Bytes(), 0u64, 6, .Sha1), .InvalidSecret)
+	ExpectErrKind(t, TotpAt(secret.Bytes(), -1, 30, 6, .Sha1), .InvalidCode)
+	ExpectErrKind(t, TotpAt(secret.Bytes(), 100, 0, 6, .Sha1), .InvalidUri)
+	ExpectErrKind(t, TotpAt(secret.Bytes(), 100, 86401, 6, .Sha1), .InvalidUri)
+
+	let maxSecret = List[U8].WithCapacity(1024)
+	var i: I64 = 0
+	for i < 1024 {
+		maxSecret.Push(0x42u8)
+		i += 1
+	}
+	let okMax = MustOkStr(t, Hotp(maxSecret.AsSlice(), 1u64, 6, .Sha1))
+	t.Equal(okMax.Len(), 6)
+	maxSecret.Push(0x42u8)
+	ExpectErrKind(t, Hotp(maxSecret.AsSlice(), 1u64, 6, .Sha1), .LimitExceeded)
+
+	// Invalid Base32.
+	ExpectErrKind(t, Base32Decode("MZXW!==="), .InvalidSecret)
+	ExpectErrKind(t, Base32Decode("MZXW6=\r\n"), .InvalidSecret)
+	ExpectErrKind(t, Base32Decode("MZXW6==A"), .InvalidSecret)
+	ExpectErrKind(t, Base32Decode("MY==="), .InvalidSecret)
+	ExpectErrKind(t, Base32Decode("MZ"), .InvalidSecret) // non-zero trailing unused bits
+
+	// otpauth:// CRLF injection, scheme confusion, duplicate params, issuer mismatch, length limit.
+	ExpectErrKind(t, ParseOtpAuthUri("otpauth://totp/alice\r\n?secret=GEZDGNBVGY3TQOJQ"), .InvalidUri)
+	ExpectErrKind(t, ParseOtpAuthUri("otpauth://totp/alice%0d%0a?secret=GEZDGNBVGY3TQOJQ"), .InvalidUri)
+	ExpectErrKind(t, ParseOtpAuthUri("otpauth://hotp/alice?secret=GEZDGNBVGY3TQOJQ"), .InvalidUri)
+	ExpectErrKind(t, ParseOtpAuthUri("otpauth://totp/alice?secret=GEZDGNBVGY3TQOJQ&secret=GEZDGNBVGY3TQOJQ"), .InvalidUri)
+	ExpectErrKind(t, ParseOtpAuthUri("otpauth://totp/Acme:alice?secret=GEZDGNBVGY3TQOJQ&issuer=Evil"), .InvalidUri)
+	ExpectErrKind(t, ParseOtpAuthUri("otpauth://totp/alice?secret=GEZDGNBVGY3TQOJQ&foo=bar"), .InvalidUri)
+	ExpectErrKind(t, FormatOtpAuthUri(OtpAuthParams{
+		issuer: "Acme\r\n"
+		account: "alice"
+		secret: SliceToByteList(secret.Bytes())
+	}), .InvalidUri)
+	ExpectErrKind(t, FormatOtpAuthUri(OtpAuthParams{
+		issuer: "Acme:Sub"
+		account: "alice"
+		secret: SliceToByteList(secret.Bytes())
+	}), .InvalidUri)
+
+	// Constant-time equality checks.
+	t.Assert(ConstantTimeEqualBytes("abcdef".Bytes(), "abcdef".Bytes()))
+	t.Equal(ConstantTimeEqualBytes("abcdef".Bytes(), "abcdeg".Bytes()), false)
+	t.Equal(ConstantTimeEqualBytes("abc".Bytes(), "abcdef".Bytes()), false)
+
+	// Recovery code limits (dual-sided).
+	ExpectErrKind(t, GenerateRecoveryCodes(0), .InvalidCode)
+	ExpectErrKind(t, GenerateRecoveryCodes(-1), .InvalidCode)
+	ExpectErrKind(t, GenerateRecoveryCodes(65), .LimitExceeded)
+	let maxCodes = match GenerateRecoveryCodes(64) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("64 codes should succeed: " + e.ToString())
+			let empty: List[String] = []
+			empty
+		}
+	}
+	t.Equal(maxCodes.Len(), 64)
+}
+
+@Test
+fun TestTotpStress1000AndDriftWindow(t: ^testing.Test) {
+	let secret = "12345678901234567890123456789012"
+	let sBytes = secret.Bytes()
+	var i: I64 = 0
+	for i < 1000 {
+		let ts: I64 = 1700000000 + i * 30
+		let code = MustOkStr(t, TotpAt(sBytes, ts, 30, 6, .Sha256))
+		t.Equal(code.Len(), 6)
+		t.Assert(VerifyTotpAt(sBytes, code, ts, 1, 30, 6, .Sha256))
+		t.Assert(VerifyTotpAt(sBytes, code, ts - 30, 1, 30, 6, .Sha256))
+		t.Assert(VerifyTotpAt(sBytes, code, ts + 30, 1, 30, 6, .Sha256))
+		t.Equal(VerifyTotpAt(sBytes, code, ts + 60, 1, 30, 6, .Sha256), false)
+		t.Equal(VerifyTotpAt(sBytes, code, ts - 60, 1, 30, 6, .Sha256), false)
+		i += 1
+	}
+}

@@ -1,0 +1,70 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchMustStr(res: String ! AuthExtraError) -> String {
+	match res {
+		.Ok(v) => v
+		.Err(_) => ""
+	}
+}
+
+@Bench
+fun BenchTotpGenerate(b: ^testing.Bench) {
+	let secrets: List[String] = ["12345678901234567890", "abcdefghijklmnopqrst", "ZYXWVUTSRQPONMLKJIHG", "09876543210987654321"]
+	let step = box 0
+	b.Iter(() => {
+		let cur = *step
+		let idx = cur & 3
+		let ts: I64 = 1700000000 + cur * 30
+		*step = cur + 1
+		let code = BenchMustStr(TotpAt(secrets[idx].Bytes(), ts, 30, 6, .Sha1))
+		b.Keep(code)
+	})
+}
+
+@Bench
+fun BenchTotpVerify(b: ^testing.Bench) {
+	let secret = "12345678901234567890"
+	let tsBase: I64 = 1700000000
+	let codes: List[String] = [BenchMustStr(TotpAt(secret.Bytes(), tsBase, 30, 6, .Sha1)), BenchMustStr(TotpAt(secret.Bytes(), tsBase + 30, 30, 6, .Sha1)), BenchMustStr(TotpAt(secret.Bytes(), tsBase + 60, 30, 6, .Sha1)), BenchMustStr(TotpAt(secret.Bytes(), tsBase + 90, 30, 6, .Sha1))]
+	let step = box 0
+	b.Iter(() => {
+		let cur = *step
+		let idx = cur & 3
+		let ts = tsBase + idx * 30
+		*step = cur + 1
+		let ok = VerifyTotpAt(secret.Bytes(), codes[idx], ts, 1, 30, 6, .Sha1)
+		b.Keep(ok)
+	})
+}
+
+@Bench
+fun BenchBcryptCost4(b: ^testing.Bench) {
+	let salt: List[U8] = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8, 0x00u8]
+	let pws: List[String] = ["hunter2", "correcthorse", "battery-staple", "legacy-pw-42"]
+	let step = box 0
+	b.Iter(() => {
+		let cur = *step
+		let pw = pws[cur & 3]
+		*step = cur + 1
+		let saltSlice = salt.AsSlice()
+		let h = BenchMustStr(BcryptHashWithSalt("2b", pw, 4, saltSlice))
+		b.Keep(h)
+	})
+}
+
+@Bench
+fun BenchBcryptCost10(b: ^testing.Bench) {
+	let salt: List[U8] = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8, 0x00u8]
+	let pws: List[String] = ["hunter2", "correcthorse", "battery-staple", "legacy-pw-42"]
+	let step = box 0
+	b.Iter(() => {
+		let cur = *step
+		let pw = pws[cur & 3]
+		*step = cur + 1
+		let saltSlice = salt.AsSlice()
+		let h = BenchMustStr(BcryptHashWithSalt("2b", pw, 10, saltSlice))
+		b.Keep(h)
+	})
+}

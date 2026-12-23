@@ -1,0 +1,112 @@
+//! Structured errors, pre-allocation limits, and constant-time comparison helpers for `auth-extra`.
+//!
+//! # Security Disclaimer
+//! This library is an unaudited pure-Lin cryptographic implementation.
+//! - The private built-in SHA-1 / HMAC-SHA1 implementation is **strictly limited** to
+//!   RFC 4226/6238 HOTP/TOTP legacy standard compatibility and is never exported.
+//! - BCrypt (`$2a$` / `$2b$` / `$2y$`) is intended **only** for migrating legacy password hashes
+//!   and caps cost at `4..=14` to limit DoS exposure. Use `argon2` for new passwords.
+
+/// Classification of failures returned by `auth-extra`.
+pub enum AuthExtraErrorKind {
+	InvalidSecret
+	InvalidCode
+	InvalidUri
+	InvalidCost
+	InvalidHash
+	LimitExceeded
+}
+
+def AuthExtraErrorKind: Eq, ToString {
+	pub fun Eq(self, other: AuthExtraErrorKind) -> Bool {
+		let a = match self {
+			.InvalidSecret => 0
+			.InvalidCode => 1
+			.InvalidUri => 2
+			.InvalidCost => 3
+			.InvalidHash => 4
+			.LimitExceeded => 5
+		}
+		let b = match other {
+			.InvalidSecret => 0
+			.InvalidCode => 1
+			.InvalidUri => 2
+			.InvalidCost => 3
+			.InvalidHash => 4
+			.LimitExceeded => 5
+		}
+		a == b
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidSecret => "invalid secret"
+			.InvalidCode => "invalid code"
+			.InvalidUri => "invalid uri"
+			.InvalidCost => "invalid cost"
+			.InvalidHash => "invalid hash"
+			.LimitExceeded => "limit exceeded"
+		}
+	}
+}
+
+/// Structured error returned by all fallible `auth-extra` APIs.
+pub struct AuthExtraError {
+	pub kind: AuthExtraErrorKind
+	pub message: String
+}
+
+def AuthExtraError {
+	/// Creates a new `AuthExtraError` with the given `kind` and human-readable `message`.
+	pub fun New(kind: AuthExtraErrorKind, message: String) -> AuthExtraError {
+		AuthExtraError{ kind: kind; message: message }
+	}
+}
+
+def AuthExtraError: ToString {
+	pub fun ToString(self) -> String {
+		if self.message.Len() == 0 { return self.kind.ToString() }
+		self.message
+	}
+}
+
+/// Hard input and output budgets enforced before allocation.
+pub struct AuthExtraLimits {
+	pub maxSecretBytes: I64 = 1024
+	pub maxUriBytes: I64 = 2048
+	pub maxRecoveryCodes: I64 = 64
+	pub maxPasswordBytes: I64 = 72
+}
+
+def AuthExtraLimits {
+	/// Returns default safety budgets for HOTP/TOTP and BCrypt operations.
+	pub fun Default() -> AuthExtraLimits {
+		AuthExtraLimits{
+			maxSecretBytes: 1024
+			maxUriBytes: 2048
+			maxRecoveryCodes: 64
+			maxPasswordBytes: 72
+		}
+	}
+}
+
+/// Compares two byte slices without early exit on byte mismatches.
+@NoGC
+pub fun ConstantTimeEqualBytes(a: Slice[U8], b: Slice[U8]) -> Bool {
+	let la = a.Len()
+	let lb = b.Len()
+	let n = if la < lb { la } else { lb }
+	var diff: I64 = la ^ lb
+	var i: I64 = 0
+	for i < n {
+		diff = diff | (a[i] ^ b[i]) as I64
+		i += 1
+	}
+	diff == 0
+}
+
+/// Compares two strings byte-by-byte without early exit on content mismatches.
+@NoGC
+pub fun ConstantTimeEqualString(a: String, b: String) -> Bool {
+	ConstantTimeEqualBytes(a.Bytes(), b.Bytes())
+}

@@ -1,0 +1,139 @@
+//! Strict RFC 4648 Base32 encoder and decoder (standard alphabet `A-Z2-7`).
+
+const BASE32_ALPHABET: Slice[U8] = [b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M', b'N', b'O', b'P', b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z', b'2', b'3', b'4', b'5', b'6', b'7']
+
+// 0..31 valid, 253 '=', 255 invalid. Case-insensitive for ASCII letters.
+const BASE32_DEC_TABLE: Slice[U8] = [255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 255u8, 255u8, 255u8, 255u8, 255u8, 253u8, 255u8, 255u8, 255u8, 0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8, 25u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8, 25u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8]
+
+fun Base32EncodeImpl(data: Slice[U8], pad: Bool) -> String {
+	let n = data.Len()
+	if n == 0 { return "" }
+	let fullGroups = n / 5
+	let rem = n - fullGroups * 5
+	let extra = if rem == 0 {
+		0
+	} else if pad {
+		8
+	} else if rem == 1 {
+		2
+	} else if rem == 2 {
+		4
+	} else if rem == 3 {
+		5
+	} else {
+		7
+	}
+	let out = List[U8].WithCapacity(fullGroups * 8 + extra)
+	var acc: U64 = 0u64
+	var bits: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		acc = acc << 8u64 | data[i] as U64
+		bits += 8
+		for bits >= 5 {
+			bits -= 5
+			let idx = (acc >> bits as U64 & 31u64) as I64
+			out.Push(BASE32_ALPHABET[idx])
+		}
+		i += 1
+	}
+	if bits > 0 {
+		let idx = (acc << (5 - bits) as U64 & 31u64) as I64
+		out.Push(BASE32_ALPHABET[idx])
+	}
+	if pad {
+		let mod8 = out.Len() % 8
+		if mod8 != 0 {
+			var p: I64 = 8 - mod8
+			for p > 0 {
+				out.Push(b'=')
+				p -= 1
+			}
+		}
+	}
+	let outSlice = out.AsSlice()
+	String.FromBytes(outSlice)
+}
+
+/// Encodes `data` as uppercase RFC 4648 Base32 with `=` padding.
+pub fun Base32Encode(data: Slice[U8]) -> String {
+	Base32EncodeImpl(data, true)
+}
+
+/// Encodes `data` as uppercase RFC 4648 Base32 without `=` padding (preferred for `otpauth://`).
+pub fun Base32EncodeUnpadded(data: Slice[U8]) -> String {
+	Base32EncodeImpl(data, false)
+}
+
+/// Strictly decodes an RFC 4648 Base32 string (case-insensitive, optional valid `=` padding).
+/// Rejects invalid characters, whitespace/CRLF/NUL, malformed padding, trailing data after `=`,
+/// and non-zero unused padding bits.
+pub fun Base32Decode(s: String) -> List[U8] ! AuthExtraError {
+	let n = s.Len()
+	if n == 0 { return .Ok([]) }
+	let raw = s.Bytes()
+	var dataLen: I64 = 0
+	var seenPad = false
+	var padCount: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let v = BASE32_DEC_TABLE[raw[i] as I64]
+		if v == 253u8 {
+			seenPad = true
+			padCount += 1
+		} else if v < 32u8 {
+			if seenPad {
+				return .Err(AuthExtraError.New(.InvalidSecret, "base32: trailing data after padding"))
+			}
+			dataLen += 1
+		} else {
+			return .Err(AuthExtraError.New(.InvalidSecret, "base32: invalid character"))
+		}
+		i += 1
+	}
+
+	if seenPad {
+		if (dataLen + padCount) % 8 != 0 {
+			return .Err(AuthExtraError.New(.InvalidSecret, "base32: padded length must be a multiple of 8"))
+		}
+		let rem = dataLen % 8
+		let expectedPad = match rem {
+			2 => 6
+			4 => 4
+			5 => 3
+			7 => 1
+			_ => -1
+		}
+		if padCount != expectedPad {
+			return .Err(AuthExtraError.New(.InvalidSecret, "base32: invalid padding count"))
+		}
+	} else {
+		let rem = dataLen % 8
+		if rem == 1 || rem == 3 || rem == 6 {
+			return .Err(AuthExtraError.New(.InvalidSecret, "base32: invalid unpadded length"))
+		}
+	}
+
+	let outCap = dataLen * 5 / 8
+	let out = List[U8].WithCapacity(outCap)
+	var acc: U64 = 0u64
+	var bits: I64 = 0
+	i = 0
+	for i < dataLen {
+		let v = BASE32_DEC_TABLE[raw[i] as I64] as U64
+		acc = acc << 5u64 | v
+		bits += 5
+		if bits >= 8 {
+			bits -= 8
+			out.Push((acc >> bits as U64 & 0xFFu64) as U8)
+		}
+		i += 1
+	}
+	if bits > 0 {
+		let mask = (1u64 << bits as U64) - 1u64
+		if acc & mask != 0u64 {
+			return .Err(AuthExtraError.New(.InvalidSecret, "base32: non-zero trailing padding bits"))
+		}
+	}
+	.Ok(out)
+}

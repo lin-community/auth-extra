@@ -1,0 +1,436 @@
+//! Legacy OpenBSD BCrypt (`$2a$`, `$2b$`, `$2y$`) password hashing and constant-time verification.
+//!
+//! # Security Disclaimer
+//! Unaudited pure-Lin implementation intended **strictly for migrating legacy BCrypt password hashes**.
+//! Cost is hard-capped at `4..=14` to limit DoS exposure, and inputs are truncated at 72 bytes per
+//! the BCrypt specification. **Use `lin-community/argon2` for all new password hashes.**
+
+import std.rand
+
+const BCRYPT_MIN_COST: I64 = 4
+const BCRYPT_MAX_COST: I64 = 14
+const BCRYPT_MAX_PASSWORD_BYTES: I64 = 72
+const BCRYPT_SALT_BYTES: I64 = 16
+const BCRYPT_HASH_BYTES: I64 = 23
+const BCRYPT_ENCODED_LEN: I64 = 60
+
+// OpenBSD BCrypt Base64 alphabet: `./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789`.
+const BCRYPT_B64_ALPHA: Slice[U8] = [b'.', b'/', b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M', b'N', b'O', b'P', b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z', b'a', b'b', b'c', b'd', b'e', b'f', b'g', b'h', b'i', b'j', b'k', b'l', b'm', b'n', b'o', b'p', b'q', b'r', b's', b't', b'u', b'v', b'w', b'x', b'y', b'z', b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9']
+
+const BCRYPT_B64_DEC: Slice[U8] = [255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 0u8, 1u8, 54u8, 55u8, 56u8, 57u8, 58u8, 59u8, 60u8, 61u8, 62u8, 63u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 28u8, 29u8, 30u8, 31u8, 32u8, 33u8, 34u8, 35u8, 36u8, 37u8, 38u8, 39u8, 40u8, 41u8, 42u8, 43u8, 44u8, 45u8, 46u8, 47u8, 48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8]
+
+// "OrpheanBeholderScryDoubt" as 6 big-endian U32 words.
+const BCRYPT_CIPHERTEXT: Slice[U32] = [0x4f727068u32, 0x65616e42u32, 0x65686f6cu32, 0x64657253u32, 0x63727944u32, 0x6f756274u32]
+
+struct BlowfishState {
+	p: Array[U32, 18]
+	s0: Array[U32, 256]
+	s1: Array[U32, 256]
+	s2: Array[U32, 256]
+	s3: Array[U32, 256]
+}
+
+@NoGC
+fun BlowfishNew() -> BlowfishState {
+	var p: Array[U32, 18] = Array.Zero()
+	var i: I64 = 0
+	for i < 18 {
+		p.Set(i, BF_P_INIT[i])
+		i += 1
+	}
+	var s0: Array[U32, 256] = Array.Zero()
+	var s1: Array[U32, 256] = Array.Zero()
+	var s2: Array[U32, 256] = Array.Zero()
+	var s3: Array[U32, 256] = Array.Zero()
+	i = 0
+	for i < 256 {
+		s0.Set(i, BF_S0_INIT[i])
+		s1.Set(i, BF_S1_INIT[i])
+		s2.Set(i, BF_S2_INIT[i])
+		s3.Set(i, BF_S3_INIT[i])
+		i += 1
+	}
+	BlowfishState{
+		p: p
+		s0: s0
+		s1: s1
+		s2: s2
+		s3: s3
+	}
+}
+
+@NoGC
+fun BlowfishEncryptPair(st: BlowfishState, var l: U32, var r: U32) {
+	var i: I64 = 0
+	for i < 16 {
+		l = l ^ st.p[i]
+		let a = (l >> 24u32 & 0xFFu32) as I64
+		let b = (l >> 16u32 & 0xFFu32) as I64
+		let c = (l >> 8u32 & 0xFFu32) as I64
+		let d = (l & 0xFFu32) as I64
+		let f = (st.s0[a] + st.s1[b] ^ st.s2[c]) + st.s3[d]
+		r = f ^ r
+		let tmp = l
+		l = r
+		r = tmp
+		i += 1
+	}
+	let tmp2 = l
+	l = r
+	r = tmp2
+	r = r ^ st.p[16]
+	l = l ^ st.p[17]
+}
+
+@NoGC
+fun StreamWord73(data: Array[U8, 73], dataLen: I64, var idx: I64) -> U32 {
+	var w: U32 = 0u32
+	var j: I64 = 0
+	for j < 4 {
+		w = w << 8u32 | data[idx] as U32
+		idx += 1
+		if idx >= dataLen {
+			idx = 0
+		}
+		j += 1
+	}
+	w
+}
+
+@NoGC
+fun BlowfishExpandKey(var st: BlowfishState, data: Array[U8, 73], dataLen: I64, key: Array[U8, 73], keyLen: I64) {
+	var ki: I64 = 0
+	var i: I64 = 0
+	for i < 18 {
+		st.p.Set(i, st.p[i] ^ StreamWord73(key, keyLen, var ki))
+		i += 1
+	}
+	var di: I64 = 0
+	var l: U32 = 0u32
+	var r: U32 = 0u32
+	i = 0
+	for i < 18 {
+		l = l ^ StreamWord73(data, dataLen, var di)
+		r = r ^ StreamWord73(data, dataLen, var di)
+		BlowfishEncryptPair(st, var l, var r)
+		st.p.Set(i, l)
+		st.p.Set(i + 1, r)
+		i += 2
+	}
+	i = 0
+	for i < 256 {
+		l = l ^ StreamWord73(data, dataLen, var di)
+		r = r ^ StreamWord73(data, dataLen, var di)
+		BlowfishEncryptPair(st, var l, var r)
+		st.s0.Set(i, l)
+		st.s0.Set(i + 1, r)
+		i += 2
+	}
+	i = 0
+	for i < 256 {
+		l = l ^ StreamWord73(data, dataLen, var di)
+		r = r ^ StreamWord73(data, dataLen, var di)
+		BlowfishEncryptPair(st, var l, var r)
+		st.s1.Set(i, l)
+		st.s1.Set(i + 1, r)
+		i += 2
+	}
+	i = 0
+	for i < 256 {
+		l = l ^ StreamWord73(data, dataLen, var di)
+		r = r ^ StreamWord73(data, dataLen, var di)
+		BlowfishEncryptPair(st, var l, var r)
+		st.s2.Set(i, l)
+		st.s2.Set(i + 1, r)
+		i += 2
+	}
+	i = 0
+	for i < 256 {
+		l = l ^ StreamWord73(data, dataLen, var di)
+		r = r ^ StreamWord73(data, dataLen, var di)
+		BlowfishEncryptPair(st, var l, var r)
+		st.s3.Set(i, l)
+		st.s3.Set(i + 1, r)
+		i += 2
+	}
+}
+
+@NoGC
+fun BlowfishExpandKey0(var st: BlowfishState, key: Array[U8, 73], keyLen: I64) {
+	var ki: I64 = 0
+	var i: I64 = 0
+	for i < 18 {
+		st.p.Set(i, st.p[i] ^ StreamWord73(key, keyLen, var ki))
+		i += 1
+	}
+	var l: U32 = 0u32
+	var r: U32 = 0u32
+	i = 0
+	for i < 18 {
+		BlowfishEncryptPair(st, var l, var r)
+		st.p.Set(i, l)
+		st.p.Set(i + 1, r)
+		i += 2
+	}
+	i = 0
+	for i < 256 {
+		BlowfishEncryptPair(st, var l, var r)
+		st.s0.Set(i, l)
+		st.s0.Set(i + 1, r)
+		i += 2
+	}
+	i = 0
+	for i < 256 {
+		BlowfishEncryptPair(st, var l, var r)
+		st.s1.Set(i, l)
+		st.s1.Set(i + 1, r)
+		i += 2
+	}
+	i = 0
+	for i < 256 {
+		BlowfishEncryptPair(st, var l, var r)
+		st.s2.Set(i, l)
+		st.s2.Set(i + 1, r)
+		i += 2
+	}
+	i = 0
+	for i < 256 {
+		BlowfishEncryptPair(st, var l, var r)
+		st.s3.Set(i, l)
+		st.s3.Set(i + 1, r)
+		i += 2
+	}
+}
+
+fun BcryptBase64Encode(data: Slice[U8]) -> String {
+	let n = data.Len()
+	let out = List[U8].WithCapacity((n * 8 + 5) / 6)
+	var i: I64 = 0
+	for i < n {
+		let c0 = data[i] as U32
+		i += 1
+		out.Push(BCRYPT_B64_ALPHA[(c0 >> 2u32 & 0x3Fu32) as I64])
+		var c1 = (c0 & 0x03u32) << 4u32
+		if i >= n {
+			out.Push(BCRYPT_B64_ALPHA[(c1 & 0x3Fu32) as I64])
+			break
+		}
+		let b1 = data[i] as U32
+		i += 1
+		c1 = c1 | b1 >> 4u32 & 0x0Fu32
+		out.Push(BCRYPT_B64_ALPHA[(c1 & 0x3Fu32) as I64])
+		var c2 = (b1 & 0x0Fu32) << 2u32
+		if i >= n {
+			out.Push(BCRYPT_B64_ALPHA[(c2 & 0x3Fu32) as I64])
+			break
+		}
+		let b2 = data[i] as U32
+		i += 1
+		c2 = c2 | b2 >> 6u32 & 0x03u32
+		out.Push(BCRYPT_B64_ALPHA[(c2 & 0x3Fu32) as I64])
+		out.Push(BCRYPT_B64_ALPHA[(b2 & 0x3Fu32) as I64])
+	}
+	let os = out.AsSlice()
+	String.FromBytes(os)
+}
+
+fun BcryptBase64DecodeFixed(src: Slice[U8], expectedBytes: I64) -> List[U8] ! AuthExtraError {
+	let n = src.Len()
+	let out = List[U8].WithCapacity(expectedBytes)
+	var i: I64 = 0
+	for i < n && out.Len() < expectedBytes {
+		if i + 1 >= n {
+			return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: truncated base64 field"))
+		}
+		let c0 = BCRYPT_B64_DEC[src[i] as I64]
+		let c1 = BCRYPT_B64_DEC[src[i + 1] as I64]
+		if c0 >= 64u8 || c1 >= 64u8 {
+			return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: invalid base64 character"))
+		}
+		out.Push(c0 << 2u8 | c1 >> 4u8 & 0x03u8)
+		i += 2
+		if i >= n || out.Len() >= expectedBytes { break }
+		let c2 = BCRYPT_B64_DEC[src[i] as I64]
+		if c2 >= 64u8 {
+			return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: invalid base64 character"))
+		}
+		out.Push((c1 & 0x0Fu8) << 4u8 | c2 >> 2u8 & 0x0Fu8)
+		i += 1
+		if i >= n || out.Len() >= expectedBytes { break }
+		let c3 = BCRYPT_B64_DEC[src[i] as I64]
+		if c3 >= 64u8 {
+			return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: invalid base64 character"))
+		}
+		out.Push((c2 & 0x03u8) << 6u8 | c3)
+		i += 1
+	}
+	if out.Len() != expectedBytes {
+		return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: decoded field length mismatch"))
+	}
+	// Reject any remaining non-base64 bytes.
+	for i < n {
+		if BCRYPT_B64_DEC[src[i] as I64] >= 64u8 {
+			return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: invalid base64 character"))
+		}
+		i += 1
+	}
+	.Ok(out)
+}
+
+@NoGC
+fun BcryptComputeDigest(password: Slice[U8], salt: Slice[U8], cost: I64) -> Array[U8, 23] {
+	let pwLen = if password.Len() > BCRYPT_MAX_PASSWORD_BYTES { BCRYPT_MAX_PASSWORD_BYTES } else { password.Len() }
+	var keyBuf: Array[U8, 73] = Array.Zero()
+	var i: I64 = 0
+	for i < pwLen {
+		keyBuf.Set(i, password[i])
+		i += 1
+	}
+	keyBuf.Set(pwLen, 0u8)
+	let keyLen = pwLen + 1
+
+	var saltBuf: Array[U8, 73] = Array.Zero()
+	i = 0
+	for i < BCRYPT_SALT_BYTES {
+		saltBuf.Set(i, salt[i])
+		i += 1
+	}
+
+	var st = BlowfishNew()
+	BlowfishExpandKey(var st, saltBuf, BCRYPT_SALT_BYTES, keyBuf, keyLen)
+
+	let rounds: I64 = 1 << cost
+	var r: I64 = 0
+	for r < rounds {
+		BlowfishExpandKey0(var st, keyBuf, keyLen)
+		BlowfishExpandKey0(var st, saltBuf, BCRYPT_SALT_BYTES)
+		r += 1
+	}
+
+	var c0 = BCRYPT_CIPHERTEXT[0]
+	var c1 = BCRYPT_CIPHERTEXT[1]
+	var c2 = BCRYPT_CIPHERTEXT[2]
+	var c3 = BCRYPT_CIPHERTEXT[3]
+	var c4 = BCRYPT_CIPHERTEXT[4]
+	var c5 = BCRYPT_CIPHERTEXT[5]
+
+	var k: I64 = 0
+	for k < 64 {
+		BlowfishEncryptPair(st, var c0, var c1)
+		BlowfishEncryptPair(st, var c2, var c3)
+		BlowfishEncryptPair(st, var c4, var c5)
+		k += 1
+	}
+
+	var raw24: Array[U8, 24] = Array.Zero()
+	let words: Array[U32, 6] = [c0, c1, c2, c3, c4, c5]
+	i = 0
+	for i < 6 {
+		let w = words[i]
+		raw24.Set(i * 4, (w >> 24u32 & 0xFFu32) as U8)
+		raw24.Set(i * 4 + 1, (w >> 16u32 & 0xFFu32) as U8)
+		raw24.Set(i * 4 + 2, (w >> 8u32 & 0xFFu32) as U8)
+		raw24.Set(i * 4 + 3, (w & 0xFFu32) as U8)
+		i += 1
+	}
+	var out: Array[U8, 23] = Array.Zero()
+	i = 0
+	for i < 23 {
+		out.Set(i, raw24[i])
+		i += 1
+	}
+	// Clear key buffer copy on stack.
+	i = 0
+	for i < 73 {
+		keyBuf.Set(i, 0u8)
+		i += 1
+	}
+	out
+}
+
+fun IsSupportedBcryptVersion(version: String) -> Bool {
+	version == "2a" || version == "2b" || version == "2y"
+}
+
+fun FormatBcryptHash(version: String, cost: I64, salt: Slice[U8], digest: Slice[U8]) -> String {
+	let tens = (b'0' as I64 + cost / 10) as U8
+	let ones = (b'0' as I64 + cost % 10) as U8
+	var costArr: Array[U8, 2] = [tens, ones]
+	let costSlice = costArr.AsSlice()
+	let sb = StringBuilder.New()
+	sb.Append("$")
+	sb.Append(version)
+	sb.Append("$")
+	sb.Append(String.FromBytes(costSlice))
+	sb.Append("$")
+	sb.Append(BcryptBase64Encode(salt))
+	sb.Append(BcryptBase64Encode(digest))
+	sb.Build()
+}
+
+/// Deterministically computes an OpenBSD BCrypt hash using caller-supplied `version` (`2a`/`2b`/`2y`),
+/// `cost` (`4..=14`), and 16-byte `salt`.
+pub fun BcryptHashWithSalt(version: String, password: String, cost: I64, salt: Slice[U8]) -> String ! AuthExtraError {
+	if !IsSupportedBcryptVersion(version) {
+		return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: unsupported version (expected 2a, 2b, or 2y)"))
+	}
+	if cost < BCRYPT_MIN_COST || cost > BCRYPT_MAX_COST {
+		return .Err(AuthExtraError.New(.InvalidCost, "bcrypt: cost must be within 4..=14"))
+	}
+	if salt.Len() != BCRYPT_SALT_BYTES {
+		return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: salt must be exactly 16 bytes"))
+	}
+	let digest = BcryptComputeDigest(password.Bytes(), salt, cost)
+	let digestSlice = digest.AsSlice()
+	.Ok(FormatBcryptHash(version, cost, salt, digestSlice))
+}
+
+/// Hashes `password` using `$2b$` OpenBSD BCrypt with OS CSPRNG salt and `cost` in `4..=14`.
+///
+/// **Legacy migration only**: prefer `lin-community/argon2` for new passwords.
+pub fun BcryptHash(password: String, cost: I64) -> String ! AuthExtraError {
+	if cost < BCRYPT_MIN_COST || cost > BCRYPT_MAX_COST {
+		return .Err(AuthExtraError.New(.InvalidCost, "bcrypt: cost must be within 4..=14"))
+	}
+	let salt = match rand.RandomBytes(BCRYPT_SALT_BYTES) {
+		.Ok(b) => b
+		.Err(_) => return .Err(AuthExtraError.New(.LimitExceeded, "bcrypt: failed to read OS entropy"))
+	}
+	let saltSlice = salt.AsSlice()
+	BcryptHashWithSalt("2b", password, cost, saltSlice)
+}
+
+/// Verifies `password` against an OpenBSD BCrypt hash (`$2a$`, `$2b$`, or `$2y$`) in constant time.
+///
+/// Rejects malformed hashes or costs outside `4..=14` with `.Err`. Returns `.Ok(false)` when
+/// the hash is well-formed and the password does not match.
+pub fun BcryptVerify(password: String, hash: String) -> Bool ! AuthExtraError {
+	let raw = hash.Bytes()
+	if raw.Len() != BCRYPT_ENCODED_LEN {
+		return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: hash must be 60 characters"))
+	}
+	if raw[0] != b'$' || raw[1] != b'2' || raw[3] != b'$' || raw[6] != b'$' {
+		return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: malformed modular crypt prefix"))
+	}
+	let minor = raw[2]
+	if minor != b'a' && minor != b'b' && minor != b'y' {
+		return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: unsupported hash version"))
+	}
+	let d0 = raw[4]
+	let d1 = raw[5]
+	if d0 < b'0' || d0 > b'9' || d1 < b'0' || d1 > b'9' {
+		return .Err(AuthExtraError.New(.InvalidHash, "bcrypt: invalid cost digits"))
+	}
+	let cost = (d0 - b'0') as I64 * 10 + (d1 - b'0') as I64
+	if cost < BCRYPT_MIN_COST || cost > BCRYPT_MAX_COST {
+		return .Err(AuthExtraError.New(.InvalidCost, "bcrypt: cost must be within 4..=14"))
+	}
+
+	let salt = try BcryptBase64DecodeFixed(raw[7..29], BCRYPT_SALT_BYTES)
+	let expected = try BcryptBase64DecodeFixed(raw[29..60], BCRYPT_HASH_BYTES)
+	let saltSlice = salt.AsSlice()
+	let computed = BcryptComputeDigest(password.Bytes(), saltSlice, cost)
+	let computedSlice = computed.AsSlice()
+	let expectedSlice = expected.AsSlice()
+	.Ok(ConstantTimeEqualBytes(computedSlice, expectedSlice))
+}
