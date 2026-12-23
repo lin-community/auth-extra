@@ -12,13 +12,13 @@ Pure-Lin authentication helpers combining two compact, legacy-compatible modules
 
 ## Installation
 
-Requires Lin `>=0.20.2` ([github.com/linlang-dev/lin](https://github.com/linlang-dev/lin)).
+Requires Lin `>=0.21.0` ([github.com/linlang-dev/lin](https://github.com/linlang-dev/lin)).
 
 Because `auth-extra` contains a hyphen, declare it with an underscore alias in `lin.toml`:
 
 ```toml
 [dependencies]
-auth_extra = { pkg = "lin-community/auth-extra", version = ">=0.1.0" }
+auth_extra = { pkg = "lin-community/auth-extra", version = ">=0.2.0" }
 ```
 
 ## Quick Start
@@ -115,7 +115,7 @@ lin test --no-cache --race -v .
 ## Known Limitations
 
 - **Unaudited cryptography**: not audited by an external security firm.
-- **SHA-1 scope**: private `sha1_internal.lin` exists solely because `lin-community/hmac` 0.1.5 supports `Sha256`/`Sha384`/`Sha512` only; it is strictly limited to RFC 4226/6238 HOTP/TOTP legacy compatibility.
+- **SHA-1 scope**: private `sha1_internal.lin` exists solely because `std.crypto` intentionally omits legacy SHA-1 (HMAC-SHA256 and HMAC-SHA512 delegate to `std.crypto`, along with `ConstantTimeEq` and `Zeroize`); it is strictly limited to RFC 4226/6238 HOTP/TOTP legacy compatibility.
 - **BCrypt limits**: legacy migration only; `cost` is capped at `4..=14` and passwords are truncated to 72 bytes. New password hashes should use `lin-community/argon2`.
 - **OTP URI scope**: `ParseOtpAuthUri` / `FormatOtpAuthUri` support `otpauth://totp/...` only (no `hotp://` URIs, no OAuth2/JWT/WebAuthn).
 - **Zero-`unsafe` pure-Lin speed**: BCrypt cost 10 is ~1.27 s in debug/default bench builds on this host; migrate verified users to `argon2` on login rather than relying on BCrypt for hot paths.

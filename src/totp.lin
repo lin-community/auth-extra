@@ -3,9 +3,9 @@
 //! # Security Disclaimer
 //! Unaudited pure-Lin implementation. SHA-1 (`OtpAlg.Sha1`) uses a private built-in helper
 //! strictly limited to RFC 4226/6238 HOTP/TOTP legacy compatibility. Prefer `OtpAlg.Sha256`
-//! or `OtpAlg.Sha512` (delegated to `lin-community/hmac`) whenever supported by the client.
+//! or `OtpAlg.Sha512` (delegated to `std.crypto`) whenever supported by the client.
 
-import hmac
+import std.crypto
 import std.encoding
 import std.rand
 import std.time
@@ -146,13 +146,13 @@ pub fun Hotp(secret: Slice[U8], counter: U64, digits: I64, alg: OtpAlg) -> Strin
 		}
 		.Sha256 => {
 			let ctrSlice = ctr.AsSlice()
-			let mac = hmac.HmacSha256Bytes(SliceToByteList(secret), SliceToByteList(ctrSlice))
+			let mac = crypto.HmacSha256(secret, ctrSlice)
 			let macSlice = mac.AsSlice()
 			.Ok(DynamicTruncate(macSlice, digits))
 		}
 		.Sha512 => {
 			let ctrSlice = ctr.AsSlice()
-			let mac = hmac.HmacSha512Bytes(SliceToByteList(secret), SliceToByteList(ctrSlice))
+			let mac = crypto.HmacSha512(secret, ctrSlice)
 			let macSlice = mac.AsSlice()
 			.Ok(DynamicTruncate(macSlice, digits))
 		}

@@ -7,6 +7,8 @@
 //! - BCrypt (`$2a$` / `$2b$` / `$2y$`) is intended **only** for migrating legacy password hashes
 //!   and caps cost at `4..=14` to limit DoS exposure. Use `argon2` for new passwords.
 
+import std.crypto
+
 /// Classification of failures returned by `auth-extra`.
 pub enum AuthExtraErrorKind {
 	InvalidSecret
@@ -91,18 +93,10 @@ def AuthExtraLimits {
 }
 
 /// Compares two byte slices without early exit on byte mismatches.
+/// Delegates to `std.crypto.ConstantTimeEq`.
 @NoGC
 pub fun ConstantTimeEqualBytes(a: Slice[U8], b: Slice[U8]) -> Bool {
-	let la = a.Len()
-	let lb = b.Len()
-	let n = if la < lb { la } else { lb }
-	var diff: I64 = la ^ lb
-	var i: I64 = 0
-	for i < n {
-		diff = diff | (a[i] ^ b[i]) as I64
-		i += 1
-	}
-	diff == 0
+	crypto.ConstantTimeEq(a, b)
 }
 
 /// Compares two strings byte-by-byte without early exit on content mismatches.

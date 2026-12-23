@@ -8,6 +8,7 @@
 //! password hashing, or general-purpose integrity checks.
 
 import core.bits
+import std.crypto
 
 @NoGC
 fun Sha1Compress(hIn: Array[U32, 5], block: Slice[U8]) -> Array[U32, 5] {
@@ -144,9 +145,9 @@ fun HmacSha1Internal(key: Slice[U8], msg: Slice[U8]) -> Array[U8, 20] {
 	for i < 64 {
 		ipad.Set(i, kBlock[i] ^ 0x36u8)
 		opad.Set(i, kBlock[i] ^ 0x5Cu8)
-		kBlock.Set(i, 0u8)
 		i += 1
 	}
+	crypto.Zeroize(kBlock.AsSlice())
 
 	// Inner hash: SHA1(ipad || msg) streamed without heap allocation.
 	var ih: Array[U32, 5] = [0x67452301u32, 0xEFCDAB89u32, 0x98BADCFEu32, 0x10325476u32, 0xC3D2E1F0u32]
@@ -214,9 +215,9 @@ fun HmacSha1Internal(key: Slice[U8], msg: Slice[U8]) -> Array[U8, 20] {
 		out.Set(i * 4 + 1, (v >> 16u32 & 0xFFu32) as U8)
 		out.Set(i * 4 + 2, (v >> 8u32 & 0xFFu32) as U8)
 		out.Set(i * 4 + 3, (v & 0xFFu32) as U8)
-		ipad.Set(i, 0u8)
-		opad.Set(i, 0u8)
 		i += 1
 	}
+	crypto.Zeroize(ipad.AsSlice())
+	crypto.Zeroize(opad.AsSlice())
 	out
 }

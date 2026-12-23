@@ -12,13 +12,13 @@
 
 ## 安装
 
-需要 Lin `>=0.20.2`（[github.com/linlang-dev/lin](https://github.com/linlang-dev/lin)）。
+需要 Lin `>=0.21.0`（[github.com/linlang-dev/lin](https://github.com/linlang-dev/lin)）。
 
 由于包名含连字符 `-`，在 `lin.toml` 中需使用下划线别名声明：
 
 ```toml
 [dependencies]
-auth_extra = { pkg = "lin-community/auth-extra", version = ">=0.1.0" }
+auth_extra = { pkg = "lin-community/auth-extra", version = ">=0.2.0" }
 ```
 
 ## 快速上手
@@ -115,7 +115,7 @@ lin test --no-cache --race -v .
 ## Known Limitations
 
 - **未经过安全审计**：本库为未经第三方安全审计的纯 Lin 密码实现。
-- **SHA-1 使用范围**：由于 `lin-community/hmac` 0.1.5 仅提供 `Sha256`/`Sha384`/`Sha512`，私有模块 `src/sha1_internal.lin` 仅用于 RFC 4226/6238 HOTP/TOTP 遗留标准兼容。
+- **SHA-1 使用范围**：由于 `std.crypto` 有意不包含遗留 SHA-1（HMAC-SHA256/SHA512、`ConstantTimeEq` 与 `Zeroize` 已委托给 `std.crypto`），私有模块 `src/sha1_internal.lin` 仅用于 RFC 4226/6238 HOTP/TOTP 遗留标准兼容。
 - **BCrypt 限制**：仅用于旧系统密码迁移，`cost` 限制在 `4..=14`，密码截断至 72 字节；新密码一律推荐使用 `lin-community/argon2`。
 - **URI 范围**：`FormatOtpAuthUri` / `ParseOtpAuthUri` 仅支持 `otpauth://totp/...`（不含 `hotp`、OAuth2、JWT 或 WebAuthn）。
 - **纯 Lin 零 `unsafe` 性能**：默认构建下 BCrypt `cost=10` 约 `1.27 s`，建议在用户登录校验成功后透明升级为 `argon2`。

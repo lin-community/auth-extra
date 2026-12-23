@@ -5,6 +5,7 @@
 //! Cost is hard-capped at `4..=14` to limit DoS exposure, and inputs are truncated at 72 bytes per
 //! the BCrypt specification. **Use `lin-community/argon2` for all new password hashes.**
 
+import std.crypto
 import std.rand
 
 const BCRYPT_MIN_COST: I64 = 4
@@ -339,12 +340,8 @@ fun BcryptComputeDigest(password: Slice[U8], salt: Slice[U8], cost: I64) -> Arra
 		out.Set(i, raw24[i])
 		i += 1
 	}
-	// Clear key buffer copy on stack.
-	i = 0
-	for i < 73 {
-		keyBuf.Set(i, 0u8)
-		i += 1
-	}
+	// Clear key buffer copy on stack using volatile zeroization.
+	crypto.Zeroize(keyBuf.AsSlice())
 	out
 }
 
