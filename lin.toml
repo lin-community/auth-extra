@@ -1,6 +1,6 @@
 [package]
 name = "auth-extra"
-version = "0.2.0"
+version = "0.2.1"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin RFC 4226/6238 HOTP/TOTP (Base32, otpauth:// URI, recovery codes) and legacy OpenBSD BCrypt ($2a$/$2b$/$2y$) migration helper."
@@ -8,4 +8,4 @@ description_zh = "纯 Lin 实现的 RFC 4226/6238 HOTP/TOTP（含 Base32、otpau
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/hmac" = ">=0.1.5"
+"lin-community/hmac" = ">=0.2.0"
